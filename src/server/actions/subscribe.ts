@@ -144,6 +144,24 @@ export async function subscribe(formData: FormData) {
             ${squad.currency}, 'pending', ${billableUnits}, ${interval})
   `;
 
+  // TEMP DIAGNOSTIC: the failure logged only a message-less stack, so dump the
+  // resolved Squad config (sandbox vs live, key readable?) and the charge before
+  // the call. No secret material — only the derived mode/source.
+  console.log(
+    "[subscribe] initiating Squad:",
+    JSON.stringify({
+      mode: squad.mode,
+      source: squad.source,
+      currency: squad.currency,
+      storedUnreadable: squad.storedUnreadable,
+      hasKey: Boolean(squad.secretKey),
+      amountSubunits: amount,
+      chargeUsd: chargeTotal,
+      callbackUrl: `${appUrl()}/billing/callback`,
+      reference,
+    }),
+  );
+
   let authorizationUrl: string;
   try {
     const init = await initiateTransaction({
@@ -157,7 +175,21 @@ export async function subscribe(formData: FormData) {
     authorizationUrl = init.authorizationUrl;
   } catch (err) {
     await sql`UPDATE payments SET status = 'failed' WHERE reference = ${reference}`;
-    console.error("Squad initialize failed:", err);
+    // TEMP DIAGNOSTIC: dump the error's full anatomy. A `digest` of NEXT_REDIRECT
+    // would mean a redirect was thrown inside the try and swallowed here; a bare
+    // empty message means a real error whose text the runtime dropped.
+    const e = err as { name?: string; message?: string; digest?: string; cause?: unknown };
+    console.error(
+      "Squad initialize failed:",
+      JSON.stringify({
+        name: e?.name ?? null,
+        message: e?.message ?? null,
+        digest: e?.digest ?? null,
+        str: String(err),
+        cause: e?.cause != null ? String(e.cause) : null,
+        props: err && typeof err === "object" ? Object.getOwnPropertyNames(err) : [],
+      }),
+    );
     redirect(`/marketplace/${apiSlug}?error=payment-init-failed`);
   }
 
