@@ -14,10 +14,18 @@
 export function appUrl() {
   const vercel = process.env.VERCEL_PROJECT_PRODUCTION_URL;
 
+  // When no explicit override is set (the Cloudflare Worker sets none of the
+  // env vars above — VERCEL_* never exists here), DO NOT fall back to localhost
+  // in production: a `http://localhost:3000` callback_url makes the live payment
+  // gateway reject checkout with a 403. Use the canonical production origin
+  // (same host as GATEWAY_BASE below). Local dev still falls back to localhost.
+  const fallback =
+    process.env.NODE_ENV === "production" ? "https://zephiel.com" : "http://localhost:3000";
+
   const raw =
     process.env.APP_URL ??
     process.env.NEXT_PUBLIC_APP_URL ??
-    (vercel ? `https://${vercel}` : "http://localhost:3000");
+    (vercel ? `https://${vercel}` : fallback);
 
   return raw.replace(/\/$/, "");
 }
