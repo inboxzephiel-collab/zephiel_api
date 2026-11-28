@@ -181,29 +181,52 @@ export async function initiateTransaction(params: {
   metadata?: Record<string, unknown>;
 }): Promise<InitializeResult> {
   const { secretKey, base } = await requireCreds();
-  const res = await fetch(`${base}/transaction/initiate`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${secretKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      amount: params.amountSubunits,
-      email: params.email,
-      currency: params.currency,
-      initiate_type: "inline",
-      transaction_ref: params.reference,
-      callback_url: params.callbackUrl,
-      metadata: params.metadata ?? {},
-    }),
-    cache: "no-store",
-  });
 
-  const body = await res.json().catch(() => ({}));
+  // The call to Squad can fail two ways, and both used to surface as a bare,
+  // message-less error in the logs (just a stack). Separate them so the console
+  // names the real cause:
+  //   1. the request never completes — DNS/TLS/timeout/connection reset — fetch
+  //      itself throws with no HTTP response (caught here), and
+  //   2. Squad answers but rejects — handled below with its status + body.
+  let res: Response;
+  try {
+    res = await fetch(`${base}/transaction/initiate`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${secretKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        amount: params.amountSubunits,
+        email: params.email,
+        currency: params.currency,
+        initiate_type: "inline",
+        transaction_ref: params.reference,
+        callback_url: params.callbackUrl,
+        metadata: params.metadata ?? {},
+      }),
+      cache: "no-store",
+      // Fail fast instead of hanging the checkout if Squad is unreachable/slow.
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (e) {
+    const why = e instanceof Error ? e.message || e.name : String(e);
+    throw new Error(`Squad initiate request did not complete (network/timeout): ${why} [host ${base}]`);
+  }
+
+  const rawText = await res.text().catch(() => "");
+  let body: { data?: { checkout_url?: string; transaction_ref?: string }; message?: string; success?: boolean; status?: number } = {};
+  try {
+    body = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    body = {};
+  }
   // Squad replies { status: 200, success: true, data: { checkout_url, transaction_ref } }.
   const good = res.ok && (body?.success === true || body?.status === 200);
   if (!good || !body?.data?.checkout_url) {
-    throw new Error(body?.message || `Squad initiate failed (${res.status})`);
+    throw new Error(
+      body?.message || `Squad initiate failed (HTTP ${res.status}): ${rawText.slice(0, 300) || "empty body"}`,
+    );
   }
 
   return {
